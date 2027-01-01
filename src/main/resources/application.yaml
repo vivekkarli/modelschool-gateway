@@ -1,0 +1,47 @@
+server:
+  port: 8080
+
+spring:
+  application:
+    name: modelschool-gateway
+  datasource:
+    url: jdbc:h2:mem:modelschool-auth;DB_CLOSE_DELAY=-1
+    driver-class-name: org.h2.Driver
+    username: sa
+    password: ""
+  h2:
+    console:
+      enabled: true
+      path: /h2-console
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: validate
+    show-sql: false
+  cloud:
+    gateway:
+      server:
+        webmvc:
+          routes:
+            - id: modelschool-api
+              uri: ${SCHOOL_SERVICE_URL:http://localhost:8081}
+              predicates:
+                - Path=/api/**
+              # Future fault tolerance / resilience filters plug in here:
+              # filters:
+              #   - CircuitBreaker=schoolServiceCB
+              #   - Retry=3
+
+school-service:
+  base-url: ${SCHOOL_SERVICE_URL:http://localhost:8081}
+  internal-api-key: ${INTERNAL_API_KEY:dev-internal-key-change-me}
+
+auth:
+  issuer: ${AUTH_ISSUER:modelschool-gateway}
+  access-token-ttl: 15m
+  refresh-token-ttl: 7d
+  reset-token-ttl: 15m
+  admin:
+    email: ${AUTH_ADMIN_EMAIL:admin@modelschool.edu}
+    phone-number: ${AUTH_ADMIN_PHONE:9000000001}
+    password: ${AUTH_ADMIN_PASSWORD:Admin@12345}
