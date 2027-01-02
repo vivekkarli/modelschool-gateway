@@ -3,6 +3,7 @@ package com.demo.modelschool.gateway.auth.internal.service;
 import com.demo.modelschool.gateway.auth.internal.dto.AuthTokenResponse;
 import com.demo.modelschool.gateway.auth.internal.dto.ChangePasswordRequest;
 import com.demo.modelschool.gateway.auth.internal.dto.ForgotPasswordRequest;
+import com.demo.modelschool.gateway.auth.internal.dto.LinkRolesRequest;
 import com.demo.modelschool.gateway.auth.internal.dto.LoginRequest;
 import com.demo.modelschool.gateway.auth.internal.dto.MessageResponse;
 import com.demo.modelschool.gateway.auth.internal.dto.RefreshTokenRequest;
@@ -14,9 +15,9 @@ import com.demo.modelschool.gateway.auth.internal.entity.RefreshToken;
 import com.demo.modelschool.gateway.auth.internal.repository.AppUserRepository;
 import com.demo.modelschool.gateway.auth.internal.repository.PasswordResetTokenRepository;
 import com.demo.modelschool.gateway.auth.internal.repository.RefreshTokenRepository;
-import com.demo.modelschool.gateway.auth.internal.service.SchoolAccountClient.VerifiedProfile;
-import com.demo.modelschool.gateway.common.ApiException;
+import com.demo.modelschool.gateway.auth.internal.service.SchoolAccountClient.MatchedProfile;
 import com.demo.modelschool.gateway.auth.internal.util.ContactNormalizer;
+import com.demo.modelschool.gateway.common.ApiException;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.security.crypto.password.PasswordEncoder;
@@ -33,9 +34,11 @@ import java.security.SecureRandom;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.HexFormat;
-import java.util.Locale;
+import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 
 @Service
@@ -67,42 +70,113 @@ public class AuthService {
     private Duration resetTokenTtl;
 
     public AuthTokenResponse signup(SignupRequest request) {
-        String role = request.userType().trim().toUpperCase(Locale.ROOT);
-        if ("ADMIN".equals(role)) {
-            throw ApiException.forbidden("ADMIN_SIGNUP_FORBIDDEN",
-                    "ADMIN accounts cannot be created via public signup.");
-        }
-
         String normEmail = ContactNormalizer.normalizeEmail(request.email());
         String normPhone = ContactNormalizer.normalizePhone(request.phoneNumber());
 
-        VerifiedProfile verified = schoolAccountClient.verify(role, normEmail, normPhone);
+        ensureAccountDoesNotExist(normEmail, normPhone);
 
-        String finalEmail = ContactNormalizer.normalizeEmail(verified.email());
-        String finalPhone = ContactNormalizer.normalizePhone(verified.phoneNumber());
+        List<MatchedProfile> matches = schoolAccountClient.verifyAll(normEmail, normPhone);
+        if (matches.isEmpty()) {
+            throw ApiException.notFound("NOT_ENROLLED",
+                    "No pre-enrolled student, teacher, or guardian found matching the provided contact details.");
+        }
 
-        if (finalEmail != null && appUserRepository.findByEmail(finalEmail).isPresent()) {
-            throw ApiException.conflict("ALREADY_REGISTERED",
-                    "An account is already registered with this email. Please log in.");
+        if (matches.stream().anyMatch(m -> m.userId() != null)) {
+            throw ApiException.conflict("ACCOUNT_EXISTS",
+                    "An account is already registered for one or more matching profiles. Please log in to link additional roles.");
         }
-        if (finalPhone != null && appUserRepository.findByPhoneNumber(finalPhone).isPresent()) {
-            throw ApiException.conflict("ALREADY_REGISTERED",
-                    "An account is already registered with this phone number. Please log in.");
-        }
+
+        String finalEmail = normEmail != null ? normEmail : matches.stream()
+                .map(m -> ContactNormalizer.normalizeEmail(m.email()))
+                .filter(Objects::nonNull)
+                .findFirst()
+                .orElse(null);
+
+        String finalPhone = normPhone != null ? normPhone : matches.stream()
+                .map(m -> ContactNormalizer.normalizePhone(m.phoneNumber()))
+                .filter(Objects::nonNull)
+                .findFirst()
+                .orElse(null);
+
+        ensureAccountDoesNotExist(finalEmail, finalPhone);
 
         AppUser user = new AppUser();
         user.setEmail(finalEmail);
         user.setPhoneNumber(finalPhone);
         user.setPasswordHash(passwordEncoder.encode(request.password()));
-        user.setRole(role);
+        for (MatchedProfile match : matches) {
+            user.addRole(match.userType());
+        }
         user.setEnabled(true);
         user = appUserRepository.saveAndFlush(user);
 
+        List<MatchedProfile> linked = new ArrayList<>();
         try {
-            schoolAccountClient.link(role, verified.profileId(), user.getId());
+            for (MatchedProfile match : matches) {
+                schoolAccountClient.link(match.userType(), match.profileId(), user.getId());
+                linked.add(match);
+            }
         } catch (RuntimeException ex) {
-            // Compensating rollback so no orphan app_user remains if downstream link fails
+            // Compensating rollback: unlink any profiles already linked in this attempt and delete app_user
+            for (MatchedProfile prev : linked) {
+                schoolAccountClient.unlink(prev.userType(), prev.profileId(), user.getId());
+            }
             appUserRepository.deleteById(user.getId());
+            throw ex;
+        }
+
+        return issueTokens(user);
+    }
+
+    public AuthTokenResponse linkAdditionalRoles(Integer userId, LinkRolesRequest request) {
+        AppUser user = appUserRepository.findById(userId)
+                .orElseThrow(() -> ApiException.notFound("USER_NOT_FOUND", "User account not found."));
+
+        String reqEmail = request != null ? ContactNormalizer.normalizeEmail(request.email()) : null;
+        String reqPhone = request != null ? ContactNormalizer.normalizePhone(request.phoneNumber()) : null;
+        String email = (reqEmail != null || reqPhone != null) ? reqEmail : user.getEmail();
+        String phone = (reqEmail != null || reqPhone != null) ? reqPhone : user.getPhoneNumber();
+
+        List<MatchedProfile> matches = schoolAccountClient.verifyAll(email, phone);
+        List<MatchedProfile> toLink = new ArrayList<>();
+        for (MatchedProfile match : matches) {
+            if (match.userId() != null) {
+                if (!match.userId().equals(userId)) {
+                    throw ApiException.conflict("ALREADY_REGISTERED",
+                            "Matched " + match.userType() + " profile is already linked to a different user account.");
+                }
+                continue;
+            }
+            toLink.add(match);
+        }
+
+        if (toLink.isEmpty()) {
+            return issueTokens(user);
+        }
+
+        List<String> addedRoles = new ArrayList<>();
+        for (MatchedProfile match : toLink) {
+            if (!user.hasRole(match.userType())) {
+                user.addRole(match.userType());
+                addedRoles.add(match.userType());
+            }
+        }
+        user = appUserRepository.saveAndFlush(user);
+
+        List<MatchedProfile> linked = new ArrayList<>();
+        try {
+            for (MatchedProfile match : toLink) {
+                schoolAccountClient.link(match.userType(), match.profileId(), user.getId());
+                linked.add(match);
+            }
+        } catch (RuntimeException ex) {
+            for (MatchedProfile prev : linked) {
+                schoolAccountClient.unlink(prev.userType(), prev.profileId(), user.getId());
+            }
+            for (String role : addedRoles) {
+                user.removeRole(role);
+            }
+            appUserRepository.saveAndFlush(user);
             throw ex;
         }
 
@@ -215,6 +289,17 @@ public class AuthService {
         refreshTokenRepository.revokeAllForUser(user.getId());
     }
 
+    private void ensureAccountDoesNotExist(String email, String phone) {
+        if (email != null && appUserRepository.findByEmail(email).isPresent()) {
+            throw ApiException.conflict("ACCOUNT_EXISTS",
+                    "An account is already registered with this email. Please log in to link additional roles.");
+        }
+        if (phone != null && appUserRepository.findByPhoneNumber(phone).isPresent()) {
+            throw ApiException.conflict("ACCOUNT_EXISTS",
+                    "An account is already registered with this phone number. Please log in to link additional roles.");
+        }
+    }
+
     private Optional<AppUser> findByIdentifier(String rawIdentifier) {
         if (rawIdentifier == null || rawIdentifier.isBlank()) {
             return Optional.empty();
@@ -227,6 +312,7 @@ public class AuthService {
     }
 
     private AuthTokenResponse issueTokens(AppUser user) {
+        List<String> roles = List.copyOf(user.getRoles());
         Instant now = Instant.now();
         JwtClaimsSet claims = JwtClaimsSet.builder()
                 .issuer(issuer)
@@ -234,7 +320,7 @@ public class AuthService {
                 .issuedAt(now)
                 .expiresAt(now.plus(accessTokenTtl))
                 .claim("uid", user.getId())
-                .claim("role", user.getRole())
+                .claim("roles", roles)
                 .build();
         String accessToken = jwtEncoder.encode(JwtEncoderParameters.from(claims)).getTokenValue();
 
@@ -250,7 +336,7 @@ public class AuthService {
                 user.getId(),
                 user.getEmail(),
                 user.getPhoneNumber(),
-                user.getRole(),
+                roles,
                 accessToken,
                 rawRefresh,
                 accessTokenTtl.toSeconds()

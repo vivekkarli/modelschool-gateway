@@ -5,14 +5,20 @@ CREATE TABLE IF NOT EXISTS app_user (
     email         VARCHAR(150),
     phone_number  VARCHAR(20),
     password_hash VARCHAR(255) NOT NULL,
-    role          VARCHAR(20)  NOT NULL,
     enabled       BOOLEAN      NOT NULL DEFAULT TRUE,
     created_on    TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP,
     CONSTRAINT pk_app_user PRIMARY KEY (id),
     CONSTRAINT uk_app_user_email UNIQUE (email),
     CONSTRAINT uk_app_user_phone UNIQUE (phone_number),
-    CONSTRAINT chk_app_user_role CHECK (role IN ('ADMIN', 'STUDENT', 'TEACHER', 'GUARDIAN')),
     CONSTRAINT chk_app_user_contact CHECK (email IS NOT NULL OR phone_number IS NOT NULL)
+);
+
+CREATE TABLE IF NOT EXISTS app_user_role (
+    user_id INTEGER     NOT NULL,
+    role    VARCHAR(20) NOT NULL,
+    CONSTRAINT pk_app_user_role PRIMARY KEY (user_id, role),
+    CONSTRAINT fk_app_user_role_user FOREIGN KEY (user_id) REFERENCES app_user (id),
+    CONSTRAINT chk_app_user_role CHECK (role IN ('ADMIN', 'STUDENT', 'TEACHER', 'GUARDIAN'))
 );
 
 CREATE TABLE IF NOT EXISTS refresh_token (

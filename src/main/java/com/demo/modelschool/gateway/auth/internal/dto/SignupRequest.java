@@ -8,20 +8,15 @@ import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 
-@Schema(description = "Signup payload for a pre-enrolled STUDENT, TEACHER, or GUARDIAN.")
+@Schema(description = "Signup payload for any pre-enrolled user (STUDENT, TEACHER, and/or GUARDIAN are auto-linked).")
 public record SignupRequest(
-        @NotBlank(message = "userType is required")
-        @Pattern(regexp = "^(?i)(STUDENT|TEACHER|GUARDIAN|ADMIN)$", message = "userType must be STUDENT, TEACHER, or GUARDIAN")
-        @Schema(example = "TEACHER")
-        String userType,
-
         @Email(message = "email must be a valid email address")
         @Size(max = 150, message = "email must not exceed 150 characters")
-        @Schema(example = "rajesh.sharma@modelschool.edu")
+        @Schema(example = "suresh.reddy@modelschool.edu")
         String email,
 
         @Pattern(regexp = "^[0-9+\\-\\s()]{7,20}$", message = "phoneNumber must be 7-20 valid phone characters")
-        @Schema(example = "9845001001")
+        @Schema(example = "9845001003")
         String phoneNumber,
 
         @NotBlank(message = "password is required")

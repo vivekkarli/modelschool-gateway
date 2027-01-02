@@ -42,7 +42,7 @@ public class SecurityConfig {
                                 "/v3/api-docs/**",
                                 "/h2-console/**"
                         ).permitAll()
-                        .requestMatchers("/auth/change-password", "/api/**").authenticated()
+                        .requestMatchers("/auth/change-password", "/auth/roles/link", "/api/**").authenticated()
                         .anyRequest().authenticated()
                 )
                 .oauth2ResourceServer(oauth2 -> oauth2
@@ -56,11 +56,14 @@ public class SecurityConfig {
     private JwtAuthenticationConverter jwtAuthenticationConverter() {
         JwtAuthenticationConverter converter = new JwtAuthenticationConverter();
         converter.setJwtGrantedAuthoritiesConverter(jwt -> {
-            String role = jwt.getClaimAsString("role");
-            if (role == null || role.isBlank()) {
+            List<String> roles = jwt.getClaimAsStringList("roles");
+            if (roles == null || roles.isEmpty()) {
                 return List.of();
             }
-            return List.of(new SimpleGrantedAuthority("ROLE_" + role));
+            return roles.stream()
+                    .filter(r -> r != null && !r.isBlank())
+                    .map(r -> (org.springframework.security.core.GrantedAuthority) new SimpleGrantedAuthority("ROLE_" + r))
+                    .toList();
         });
         return converter;
     }

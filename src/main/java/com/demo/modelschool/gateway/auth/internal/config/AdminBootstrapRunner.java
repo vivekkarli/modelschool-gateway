@@ -39,7 +39,7 @@ public class AdminBootstrapRunner implements ApplicationRunner {
         admin.setEmail(email);
         admin.setPhoneNumber(phone);
         admin.setPasswordHash(passwordEncoder.encode(adminPassword));
-        admin.setRole("ADMIN");
+        admin.addRole("ADMIN");
         admin.setEnabled(true);
         appUserRepository.save(admin);
         log.info("Bootstrapped default ADMIN account: {}", email);

@@ -3,6 +3,7 @@ package com.demo.modelschool.gateway.auth.internal.controller;
 import com.demo.modelschool.gateway.auth.internal.dto.AuthTokenResponse;
 import com.demo.modelschool.gateway.auth.internal.dto.ChangePasswordRequest;
 import com.demo.modelschool.gateway.auth.internal.dto.ForgotPasswordRequest;
+import com.demo.modelschool.gateway.auth.internal.dto.LinkRolesRequest;
 import com.demo.modelschool.gateway.auth.internal.dto.LoginRequest;
 import com.demo.modelschool.gateway.auth.internal.dto.MessageResponse;
 import com.demo.modelschool.gateway.auth.internal.dto.RefreshTokenRequest;
@@ -26,15 +27,27 @@ import org.springframework.web.bind.annotation.RestController;
 @RestController
 @RequestMapping("/auth")
 @RequiredArgsConstructor
-@Tag(name = "Authentication", description = "Signup, login, token refresh, logout, and password management")
+@Tag(name = "Authentication", description = "Auto-link signup, login, token refresh, logout, self-service role linking, and password management")
 public class AuthController {
 
     private final AuthService authService;
 
     @PostMapping(value = "/signup", consumes = MediaType.APPLICATION_JSON_VALUE, produces = MediaType.APPLICATION_JSON_VALUE)
-    @Operation(summary = "Sign up a pre-enrolled user", description = "Verifies pre-enrolment by email or phoneNumber in modelschool-demo, creates the login, and links user_id.")
+    @Operation(summary = "Sign up a pre-enrolled user (auto-links all matching roles)",
+            description = "Checks STUDENT, TEACHER, and GUARDIAN profiles matching email or phoneNumber in modelschool-demo, creates one login, and links all matched profiles.")
     public ResponseEntity<AuthTokenResponse> signup(@Valid @RequestBody SignupRequest request) {
         return ResponseEntity.status(HttpStatus.CREATED).body(authService.signup(request));
+    }
+
+    @PostMapping(value = "/roles/link", produces = MediaType.APPLICATION_JSON_VALUE)
+    @Operation(summary = "Link newly added school profile role(s) (authenticated)",
+            description = "Finds any newly added unlinked STUDENT/TEACHER/GUARDIAN profiles matching the caller's contact details (or supplied email/phoneNumber), links them to this account, and returns fresh tokens with updated roles.")
+    public AuthTokenResponse linkRoles(
+            @AuthenticationPrincipal Jwt jwt,
+            @Valid @RequestBody(required = false) LinkRolesRequest request
+    ) {
+        Number uid = jwt.getClaim("uid");
+        return authService.linkAdditionalRoles(uid.intValue(), request);
     }
 
     @PostMapping(value = "/login", consumes = MediaType.APPLICATION_JSON_VALUE, produces = MediaType.APPLICATION_JSON_VALUE)
